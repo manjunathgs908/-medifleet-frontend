@@ -5,6 +5,7 @@ import { whatsappConversationsApi, whatsappCustomerApi, callsApi, staffProfileAp
 import { useAuth } from '../contexts/AuthContext';
 import WaTeamBar from '../components/WaTeamBar';
 import WaChatThread from '../components/WaChatThread';
+import WaHumanModePanel from '../components/WaHumanModePanel';
 import { PageHeader, Spinner, Empty, SectionLabel, StatusBadge, rupee, fmtDateTime, custPhone } from '../components/ui';
 import CallButton from '../components/CallButton';
 import CallLogList from '../components/CallLogList';
@@ -145,6 +146,10 @@ export default function WhatsappConversationsPage() {
   const [historyError,   setHistoryError]   = useState(null);
   // Two-way chat, full screen (components/WaChatThread): the open row's customerRef.
   const [chatRef,        setChatRef]        = useState(null);
+  // Owner's "Bot paused" panel: the chat opened from it (it may be older
+  // than the list's day range), and a tick that refreshes the panel.
+  const [panelRow,       setPanelRow]       = useState(null);
+  const [panelTick,      setPanelTick]      = useState(0);
 
   // Re-runs on day-range/bucket change (both are server-side params):
   // fetches immediately (non-silent, so switching either shows a spinner),
@@ -170,8 +175,10 @@ export default function WhatsappConversationsPage() {
     setConversations((cs) => cs.map((c) => (c.customerRef === rowRef
       ? { ...c, assignee: chat.assignee, rev: chat.rev, intro: chat.intro, window: { open: chat.window?.open, closesAt: chat.window?.closesAt }, actions: chat.actions, ...(chat.mode ? { mode: chat.mode } : {}) }
       : c)));
+    setPanelRow((r) => (r && r.customerRef === rowRef ? { ...r, mode: chat.mode || r.mode, assignee: chat.assignee, window: chat.window || r.window } : r));
     load({ silent: true });
   };
+  const chatRow = chatRef ? (conversations.find((c) => c.customerRef === chatRef) || (panelRow?.customerRef === chatRef ? panelRow : null)) : null;
 
   // Full-screen modal open while historyPhone is set -- lock body scroll,
   // same convention as components/ui.jsx's own Modal.
@@ -336,6 +343,12 @@ export default function WhatsappConversationsPage() {
             {error}
           </div>
         </div>
+      )}
+
+      {/* Owner: chats the bot is paused on (staff handling) */}
+      {isOwner && (
+        <WaHumanModePanel refreshKey={panelTick}
+          onOpen={(c) => { setPanelRow({ ...c, lastSeenAt: c.lastCustomerAt }); setChatRef(c.customerRef); }} />
       )}
 
       {/* Team inbox: whose chats. Telecallers start on their own. */}
@@ -586,9 +599,9 @@ export default function WhatsappConversationsPage() {
       )}
 
       {/* ===================== Two-way WhatsApp chat — full-screen ===================== */}
-      {chatRef && conversations.find((c) => c.customerRef === chatRef) && (
-        <WaChatThread key={chatRef} row={conversations.find((c) => c.customerRef === chatRef)} meName={user?.name}
-          onClose={() => setChatRef(null)} onChat={(chat) => mergeChat(chatRef, chat)} />
+      {chatRow && (
+        <WaChatThread key={chatRef} row={chatRow} meName={user?.name}
+          onClose={() => { setChatRef(null); setPanelTick((t) => t + 1); }} onChat={(chat) => mergeChat(chatRef, chat)} />
       )}
 
       {/* ===================== Customer history — full-screen ===================== */}

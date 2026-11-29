@@ -135,7 +135,9 @@ function MessageBody({ m, chatRef }) {
 function eventText(e) {
   switch (e.type) {
     case 'takeover': return `${e.byName} took over from the bot${e.via === 'reply' ? ' (by replying)' : ''}`;
-    case 'handback': return e.via === 'unassigned' ? 'Chat unassigned — the bot is handling it again' : `${e.byName} handed the chat back to the bot`;
+    case 'handback': return e.via === 'unassigned' ? 'Chat unassigned — the bot is handling it again'
+      : e.via === 'idle' ? 'No staff reply in time — handed back to the bot automatically'
+        : `${e.byName} handed the chat back to the bot`;
     case 'assigned': return `${e.byName} assigned the chat to ${e.to}`;
     case 'claimed': return `${e.to || e.byName} took this chat (Assign to me)`;
     case 'unassigned': return `${e.byName} unassigned the chat`;
@@ -300,6 +302,9 @@ export default function WaChatThread({ row, meName, onClose, onChat }) {
         </span>
         <span className="text-[11px]" style={{ color: 'var(--text3)' }}>
           {mode === 'human' ? 'The bot will not reply to this customer until handed back.' : 'The booking bot replies automatically.'}
+          {mode === 'human' && chat?.mode?.autoHandbackAt && (
+            <span data-auto-handback>{` It goes back to the bot automatically at ${new Date(chat.mode.autoHandbackAt).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })} if there is no staff reply.`}</span>
+          )}
         </span>
         <div className="ml-auto">
           {mode === 'bot' ? (
