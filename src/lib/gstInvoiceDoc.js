@@ -7,6 +7,11 @@
 // supply, amount in words, bank, terms). Nothing is recalculated here: every
 // figure printed is a figure the server computed.
 //
+// A proforma invoice (docType 'proforma') prints the same GST breakup,
+// bank details and terms, but is headed PROFORMA INVOICE, carries the
+// server's notice that it is not a tax invoice and not valid for ITC, and
+// shows no Received / Balance due (nothing is owed on a proforma).
+//
 // Contents follow Rule 46 (tax invoice) / Rule 49 (bill of supply):
 // supplier name, address, GSTIN; number and date; recipient name, address,
 // GSTIN and state with code; place of supply with state code; SAC/HSN,
@@ -74,6 +79,9 @@ body{font-family:"Segoe UI",system-ui,Arial,sans-serif;color:#1f2937;font-size:1
 .rule{height:3px;background:${BRAND.navy};margin:10px 0 12px;border-radius:2px;flex:none}
 .stamp{display:inline-block;margin-top:6px;padding:2px 10px;border:2px solid;font-weight:800;font-size:12.5px;letter-spacing:1px}
 .stamp.cancel{color:#b42318;border-color:#b42318}.stamp.draft{color:#6b7280;border-color:#6b7280}
+.stamp.converted{color:#1E4FA3;border-color:#1E4FA3}
+/* Proforma: the not-a-tax-invoice notice, right under the letterhead. */
+.notice{border:1.5px solid #B54708;background:#FFF7ED;color:#7A2E0E;border-radius:6px;padding:7px 12px;margin:0 0 12px;font-size:12.5px;font-weight:600;break-inside:avoid;flex:none}
 .parties{display:grid;grid-template-columns:1.25fr 1fr;gap:12px}
 .parties.three{grid-template-columns:1.15fr 1fr .95fr;gap:10px}
 .card{border:1px solid ${BRAND.line};border-radius:6px;overflow:hidden;break-inside:avoid}
@@ -137,6 +145,7 @@ table.items tr:nth-child(even) td{background:#fafcff}
 .compact .sign{margin-top:8px;font-size:11px}
 .compact .sign img{height:38px}
 .compact .footer{margin-top:10px;padding:6px 10px;font-size:10.5px}
+.compact .notice{padding:5px 8px;margin-bottom:9px;font-size:11px}
 `;
 
 // Keeps the invoice on one A4 page, filled. A short invoice simply fills the
@@ -172,11 +181,13 @@ function addressLines(a) {
 
 export function gstInvoiceHtml({ invoice: inv, print: p }) {
   const isBos = inv.docType === 'bill_of_supply';
+  const isPf = inv.docType === 'proforma';
   const intra = inv.supplyType === 'intra';
   const party = p.party || {};
   const issuer = p.issuer || {};
   const anyDiscount = inv.lines.some((l) => l.discountPaise > 0);
-  const docWord = isBos ? 'Bill' : 'Invoice';
+  const docWord = isPf ? 'Proforma' : isBos ? 'Bill' : 'Invoice';
+  const genWord = isPf ? 'proforma invoice' : docWord.toLowerCase();
 
   // ── Lines ────────────────────────────────────────────────
   const lines = inv.lines.map((l, i) => `<tr>
@@ -254,13 +265,16 @@ export function gstInvoiceHtml({ invoice: inv, print: p }) {
         <tr><td class="k">Date:</td><td class="v">${day(inv.date)}</td></tr>
         <tr><td class="k">Place of supply:</td><td class="v">${esc(inv.placeOfSupply)}-${esc(p.placeOfSupplyName || '')}</td></tr>
         <tr><td class="k">Reverse charge:</td><td class="v">${inv.reverseCharge ? 'Yes' : 'No'}</td></tr>
-        <tr><td class="k">Payment:</td><td class="v">${inv.paymentMode === 'cash' ? 'Cash' : 'Credit'}</td></tr>
+        ${isPf ? '' : `<tr><td class="k">Payment:</td><td class="v">${inv.paymentMode === 'cash' ? 'Cash' : 'Credit'}</td></tr>`}
+        ${!isPf && inv.proformaNumber ? `<tr><td class="k">Against proforma:</td><td class="v">${esc(inv.proformaNumber)}</td></tr>` : ''}
       </table>
       ${inv.status === 'cancelled' ? '<div class="stamp cancel">CANCELLED</div>' : ''}
-      ${inv.status === 'draft' ? '<div class="stamp draft">DRAFT — NOT ISSUED</div>' : ''}
+      ${inv.status === 'draft' ? `<div class="stamp draft">DRAFT — NOT ${isPf ? 'SENT' : 'ISSUED'}</div>` : ''}
+      ${inv.status === 'converted' ? `<div class="stamp converted">CONVERTED${inv.convertedToNumber ? ` → ${esc(inv.convertedToNumber)}` : ''}</div>` : ''}
     </div>
   </div>
   <div class="rule"></div>
+  ${p.notice ? `<div class="notice">${esc(p.notice)}</div>` : ''}
 
   <div class="parties${site ? ' three' : ''}">
     <div class="card"><h3>Bill to</h3><div class="body">
@@ -283,7 +297,7 @@ export function gstInvoiceHtml({ invoice: inv, print: p }) {
       ${transport?.pickup ? `<span class="k">Pickup</span><span>${esc(transport.pickup)}</span>` : ''}
       ${transport?.drop ? `<span class="k">Drop</span><span>${esc(transport.drop)}</span>` : ''}
       <span class="k">Supply</span><span>${intra ? 'Intra-state' : 'Inter-state'}${isBos ? '' : intra ? ' (CGST + SGST)' : ' (IGST)'}</span>
-      <span class="k">Document</span><span>${isBos ? 'Bill of supply (exempt)' : 'Tax invoice'}</span>
+      <span class="k">Document</span><span>${isPf ? 'Proforma invoice (not a tax invoice)' : isBos ? 'Bill of supply (exempt)' : 'Tax invoice'}</span>
     </div></div></div>
   </div>
 
@@ -303,8 +317,8 @@ export function gstInvoiceHtml({ invoice: inv, print: p }) {
       <div class="totals"><table>
         ${totals.map(([k, v]) => `<tr><td>${k}</td><td class="n">${v}</td></tr>`).join('')}
         <tr class="grand"><td>Total</td><td class="n">${rs(t.grandTotalPaise)}</td></tr>
-        <tr><td>Received</td><td class="n">${rs(received)}</td></tr>
-        <tr class="due"><td>Balance due</td><td class="n">${rs(t.grandTotalPaise - received)}</td></tr>
+        ${isPf ? '' : `<tr><td>Received</td><td class="n">${rs(received)}</td></tr>
+        <tr class="due"><td>Balance due</td><td class="n">${rs(t.grandTotalPaise - received)}</td></tr>`}
       </table></div>
       <div class="sign">
         For <strong>${esc(p.signatory || issuer.name)}</strong>
@@ -329,7 +343,7 @@ export function gstInvoiceHtml({ invoice: inv, print: p }) {
 
   <div class="gap"></div>
   <div class="footer">${contacts}</div>
-  <div class="gen">This is a computer generated ${docWord.toLowerCase()}.</div>`;
+  <div class="gen">This is a computer generated ${genWord}.</div>`;
 
   const title = `${p.title} ${inv.number || 'draft'}`;
   return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>${STYLE}</style></head><body><div class="sheet">${body}</div><script>${FIT_ONE_PAGE}</script></body></html>`;

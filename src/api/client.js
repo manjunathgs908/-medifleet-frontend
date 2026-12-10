@@ -629,6 +629,10 @@ export const invoicingApi = {
   issue          : (id, rev)     => api.post(`/invoicing/invoices/${id}/issue`, { rev }, { skipErrorToast: true }),
   cancel         : (id, reason)  => api.post(`/invoicing/invoices/${id}/cancel`, { reason }, { skipErrorToast: true }),
   recordPayment  : (id, d)       => api.post(`/invoicing/invoices/${id}/payments`, d, { skipErrorToast: true }),
+  // Proforma → a NEW tax invoice (or bill of supply, if every line is exempt)
+  // with the next real number; the proforma is kept, marked converted and
+  // linked. d: { rev, date? } — date YYYY-MM-DD, default today (IST).
+  convertProforma: (id, d)       => api.post(`/invoicing/invoices/${id}/convert-to-tax-invoice`, d, { skipErrorToast: true }),
   // Permanently delete a CANCELLED tax invoice (no money received). Preview
   // says whether its number is reused or leaves a gap; the run needs DELETE.
   previewDeleteCancelled: (id)   => api.get(`/invoicing/invoices/${id}/delete-cancelled`, { skipErrorToast: true }),

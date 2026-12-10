@@ -3,6 +3,9 @@
 // GST invoicing (owner only) — Phase 1 of replacing Vyapar:
 //   Invoices  — tax invoices and bills of supply: draft → issue (number
 //               given) → print / Save as PDF; money received; cancel.
+//               Proforma invoices: draft → issue (PI/ number, 'sent') →
+//               convert to a tax invoice (a new invoice with the next real
+//               number; the proforma is kept, 'converted'). Never money owed.
 //   Parties   — companies (GSTIN), unregistered businesses, consumers, with
 //               their running balance.
 //   Services  — the catalog: SAC/HSN, unit, rate, tax type, GST rate.
@@ -10,7 +13,7 @@
 // Every tax figure comes from the server (POST /invoicing/invoices/calculate
 // for the live preview); this page never works out GST itself.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Plus, Printer, Pencil, Trash2, Send, Ban, IndianRupee, AlertTriangle, RefreshCw } from 'lucide-react';
+import { Plus, Printer, Pencil, Trash2, Send, Ban, IndianRupee, AlertTriangle, RefreshCw, FileCheck2 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { invoicingApi } from '../api/client';
 import { PageHeader, Btn, Modal, Tabs, Spinner, Empty, Badge, Input, Select } from '../components/ui';
@@ -26,13 +29,15 @@ const rupeesText = (paise) => (paise == null ? '' : String(paise / 100));
 const KIND_LABEL = { registered: 'Registered business', unregistered: 'Unregistered business', consumer: 'Consumer' };
 const TAX_LABEL = { taxable: 'Taxable', exempt: 'Exempt', nil: 'Nil rated', non_gst: 'Non-GST' };
 const PAY_BADGE = { paid: ['green', 'Paid'], partial: ['amber', 'Partly paid'], unpaid: ['red', 'Unpaid'] };
-const STATUS_BADGE = { draft: ['gray', 'Draft'], cancelled: ['gray', 'Cancelled'] };
+const STATUS_BADGE = { draft: ['gray', 'Draft'], cancelled: ['gray', 'Cancelled'], sent: ['blue', 'Sent'], converted: ['green', 'Converted'] };
+const DOC_TYPES = [['tax_invoice', 'Tax invoice'], ['bill_of_supply', 'Bill of supply'], ['proforma', 'Proforma invoice']];
+const DOC_LABEL = Object.fromEntries(DOC_TYPES);
 const PAY_MODES = [['bank_transfer', 'Bank transfer'], ['upi', 'UPI'], ['cash', 'Cash'], ['cheque', 'Cheque'], ['card', 'Card'], ['other', 'Other']];
 
 function useLookups() {
-  const [data, setData] = useState({ parties: [], items: [], states: [], rates: [], supplierState: '29' });
+  const [data, setData] = useState({ parties: [], items: [], states: [], rates: [], supplierState: '29', proformaNext: '' });
   const load = () => Promise.all([invoicingApi.parties(), invoicingApi.items(), invoicingApi.settings()])
-    .then(([p, i, s]) => setData({ parties: p.data.parties, items: i.data.items, rates: i.data.rates, states: s.data.states, supplierState: s.data.supplierState }))
+    .then(([p, i, s]) => setData({ parties: p.data.parties, items: i.data.items, rates: i.data.rates, states: s.data.states, supplierState: s.data.supplierState, proformaNext: s.data.proformaSeries?.nextNumber || '' }))
     .catch(() => {});
   useEffect(() => { load(); }, []);
   return [data, load];
@@ -50,8 +55,8 @@ function Problems({ list }) {
 // ── Invoice editor (drafts) ─────────────────────────────────────
 const blankLine = () => ({ item: '', name: '', code: '', unit: 'Nos', qty: '1', rate: '', discount: '', taxType: 'taxable', gstRate: '18', reverseCharge: false });
 
-function InvoiceEditor({ open, draft, lookups, onClose, onSaved }) {
-  const { parties, items, states, rates } = lookups;
+function InvoiceEditor({ open, draft, preset, lookups, onClose, onSaved }) {
+  const { parties, items, states, rates, proformaNext } = lookups;
   const [f, setF] = useState(null);
   const [calc, setCalc] = useState(null);
   const [saving, setSaving] = useState(false);
@@ -61,7 +66,7 @@ function InvoiceEditor({ open, draft, lookups, onClose, onSaved }) {
     if (!open) return;
     if (draft) {
       setF({
-        party: String(draft.party), date: dayOf(draft.date), placeOfSupply: draft.placeOfSupply, paymentMode: draft.paymentMode,
+        party: String(draft.party), docType: draft.docType || 'tax_invoice', date: dayOf(draft.date), placeOfSupply: draft.placeOfSupply, paymentMode: draft.paymentMode,
         roundOff: draft.roundOff !== false, description: draft.description || '', terms: draft.terms || '',
         transport: { driverName: '', vehicleNumber: '', pickup: '', drop: '', ...(draft.transport || {}) },
         serviceLocation: { siteName: '', address: '', attention: '', ...(draft.serviceLocation || {}) },
@@ -73,13 +78,13 @@ function InvoiceEditor({ open, draft, lookups, onClose, onSaved }) {
         rev: draft.rev,
       });
     } else {
-      setF({ party: '', date: today(), placeOfSupply: '', paymentMode: 'credit', roundOff: true, description: '', terms: '', transport: { driverName: '', vehicleNumber: '', pickup: '', drop: '' }, serviceLocation: { siteName: '', address: '', attention: '' }, lines: [blankLine()] });
+      setF({ party: '', docType: preset?.docType || 'tax_invoice', date: today(), placeOfSupply: '', paymentMode: 'credit', roundOff: true, description: '', terms: '', transport: { driverName: '', vehicleNumber: '', pickup: '', drop: '' }, serviceLocation: { siteName: '', address: '', attention: '' }, lines: [blankLine()] });
     }
     setCalc(null);
-  }, [open, draft]);
+  }, [open, draft, preset]);
 
   const body = useMemo(() => f && ({
-    party: f.party, date: f.date, placeOfSupply: f.placeOfSupply || undefined, paymentMode: f.paymentMode, roundOff: f.roundOff,
+    party: f.party, docType: f.docType, date: f.date, placeOfSupply: f.placeOfSupply || undefined, paymentMode: f.docType === 'proforma' ? 'credit' : f.paymentMode, roundOff: f.roundOff,
     description: f.description, terms: f.terms, transport: f.transport, serviceLocation: f.serviceLocation,
     lines: f.lines.map((l) => ({
       item: l.item || undefined, name: l.name, code: l.code, unit: l.unit, qty: l.qty, rate: l.rate,
@@ -112,7 +117,11 @@ function InvoiceEditor({ open, draft, lookups, onClose, onSaved }) {
 
   // An issued invoice keeps its number. With money already received, the
   // server asks before amounts, GST or the party change; the owner confirms.
+  // A sent proforma also keeps its PI number and stays a proforma.
   const issued = draft?.status === 'issued';
+  const sentPf = draft?.status === 'sent';
+  const numbered = issued || sentPf;
+  const isPf = f.docType === 'proforma';
   const save = async () => {
     setSaving(true);
     try {
@@ -127,7 +136,7 @@ function InvoiceEditor({ open, draft, lookups, onClose, onSaved }) {
           ({ data } = await invoicingApi.updateInvoice(draft._id, { ...body, rev: f.rev, confirmFinancialChange: true }));
         }
       }
-      toast.success(issued ? `Saved ${draft.number}.` : 'Draft saved.');
+      toast.success(numbered ? `Saved ${draft.number}.` : 'Draft saved.');
       onSaved(data.invoice._id);
     } catch (err) {
       if (err?.response?.data?.reason !== 'financial_change_needs_confirm') toast.error(errMsg(err, 'Could not save.'));
@@ -137,26 +146,54 @@ function InvoiceEditor({ open, draft, lookups, onClose, onSaved }) {
   };
 
   return (
-    <Modal open={open} onClose={onClose} title={issued ? `Edit ${draft.docType === 'bill_of_supply' ? 'bill' : 'invoice'} ${draft.number}` : draft ? 'Edit draft invoice' : 'New invoice'} width="max-w-5xl">
+    <Modal open={open} onClose={onClose} title={numbered ? `Edit ${draft.docType === 'proforma' ? 'proforma' : draft.docType === 'bill_of_supply' ? 'bill' : 'invoice'} ${draft.number}` : draft ? `Edit draft ${isPf ? 'proforma' : 'invoice'}` : isPf ? 'New proforma invoice' : 'New invoice'} width="max-w-5xl">
+      {sentPf && (
+        <div className="card-sm mb-3 text-xs" style={{ color: 'var(--text2)' }}>
+          The number {draft.number} stays the same and it stays a proforma. Totals and GST are worked out again when you save.
+        </div>
+      )}
       {issued && (
         <div className="card-sm mb-3 text-xs" style={draft.receivedPaise > 0 ? { borderColor: 'rgba(255,184,48,.45)', color: 'var(--amber)' } : { color: 'var(--text2)' }}>
           The number {draft.number} stays the same. Totals and GST are worked out again when you save.
           {draft.receivedPaise > 0 && <> {rs(draft.receivedPaise)} has been received: driver, vehicle, description, site and terms can be changed freely; changing amounts, GST or the party asks you to confirm first.</>}
         </div>
       )}
+      <div className="mb-3">
+        <div className="block text-xs font-semibold mb-1 tracking-wide uppercase" style={{ color: 'var(--text2)' }}>Document type</div>
+        <div role="radiogroup" aria-label="Document type" className="flex flex-wrap gap-1">
+          {DOC_TYPES.map(([k, label]) => (
+            <button key={k} type="button" role="radio" aria-checked={f.docType === k} disabled={numbered && f.docType !== k}
+              onClick={() => set('docType', k)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold border ${f.docType === k ? 'bg-[var(--surface2)] text-[var(--text)]' : 'text-[var(--text3)]'} disabled:opacity-40`}
+              style={{ borderColor: f.docType === k ? 'var(--blue)' : 'var(--border)' }}>{label}</button>
+          ))}
+        </div>
+        <div className="text-xs mt-1" style={{ color: 'var(--text3)' }}>
+          {isPf
+            ? <>Not a tax invoice: own number series, not in GST returns, nothing owed until it is converted. {sentPf ? `Number ${draft.number}.` : <>Gets <strong className="font-mono">{proformaNext || 'the next PI number'}</strong> when you issue it.</>}</>
+            : numbered ? 'The document type of an issued invoice cannot change.' : 'Tax invoice when any line is taxable; bill of supply when every line is exempt, nil rated or non-GST.'}
+          {calc?.linesMake && !isPf && calc.linesMake !== f.docType && !numbered && (
+            <button type="button" className="underline ml-2" style={{ color: 'var(--blue)' }} onClick={() => set('docType', calc.linesMake)}>Switch to {DOC_LABEL[calc.linesMake].toLowerCase()}</button>
+          )}
+        </div>
+      </div>
       <div className="grid gap-3 md:grid-cols-4">
         <Select label="Party" value={f.party} onChange={(e) => { const p = parties.find((x) => String(x._id) === e.target.value); setF((x) => ({ ...x, party: e.target.value, placeOfSupply: p?.stateCode || '' })); }}>
           <option value="">Choose…</option>
           {parties.map((p) => <option key={p._id} value={p._id}>{p.name}{p.gstin ? ` (${p.gstin})` : ''}</option>)}
         </Select>
-        <Input label="Invoice date" type="date" value={f.date} max={today()} onChange={(e) => set('date', e.target.value)} />
+        <Input label={isPf ? 'Proforma date' : 'Invoice date'} type="date" value={f.date} max={today()} onChange={(e) => set('date', e.target.value)} />
         <Select label="Place of supply" value={f.placeOfSupply} onChange={(e) => set('placeOfSupply', e.target.value)}>
           <option value="">{party ? 'Party\'s state' : 'Choose…'}</option>
           {states.map((s) => <option key={s.code} value={s.code}>{s.code}-{s.name}</option>)}
         </Select>
-        <Select label="Payment" value={f.paymentMode} onChange={(e) => set('paymentMode', e.target.value)}>
-          <option value="credit">Credit</option><option value="cash">Cash (paid now)</option>
-        </Select>
+        {isPf
+          ? <div className="text-xs self-end pb-2" style={{ color: 'var(--text3)' }}>Payment: none is recorded against a proforma. Record it on the tax invoice after converting.</div>
+          : (
+            <Select label="Payment" value={f.paymentMode} onChange={(e) => set('paymentMode', e.target.value)}>
+              <option value="credit">Credit</option><option value="cash">Cash (paid now)</option>
+            </Select>
+          )}
       </div>
 
       <div className="grid gap-3 md:grid-cols-3 mt-3">
@@ -206,7 +243,7 @@ function InvoiceEditor({ open, draft, lookups, onClose, onSaved }) {
             <Input label="Vehicle number" value={f.transport.vehicleNumber} onChange={(e) => set('transport', { ...f.transport, vehicleNumber: e.target.value })} />
           </div>
           <div>
-            <label className="block text-xs font-semibold mb-1 tracking-wide uppercase" style={{ color: 'var(--text2)' }}>Terms for this invoice only (leave blank to print the default terms from Settings)</label>
+            <label className="block text-xs font-semibold mb-1 tracking-wide uppercase" style={{ color: 'var(--text2)' }}>{isPf ? 'Terms for this proforma only (leave blank to print the standard proforma terms)' : 'Terms for this invoice only (leave blank to print the default terms from Settings)'}</label>
             <textarea className="inp" rows={3} value={f.terms} onChange={(e) => set('terms', e.target.value)} />
           </div>
           <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={f.roundOff} onChange={(e) => set('roundOff', e.target.checked)} /> Round off the total to the rupee</label>
@@ -216,7 +253,7 @@ function InvoiceEditor({ open, draft, lookups, onClose, onSaved }) {
           {inv && (
             <div className="space-y-1">
               <div className="text-xs mb-2" style={{ color: 'var(--text3)' }}>
-                {inv.docType === 'bill_of_supply' ? 'Bill of supply (exempt — no GST)' : 'Tax invoice'} · {inv.supplyType === 'intra' ? 'CGST + SGST' : 'IGST'} · place of supply {inv.placeOfSupply}-{inv.placeOfSupplyName}{inv.reverseCharge ? ' · reverse charge' : ''}
+                {isPf ? 'Proforma invoice (not a tax invoice)' : inv.docType === 'bill_of_supply' ? 'Bill of supply (exempt — no GST)' : 'Tax invoice'} · {inv.supplyType === 'intra' ? 'CGST + SGST' : 'IGST'} · place of supply {inv.placeOfSupply}-{inv.placeOfSupplyName}{inv.reverseCharge ? ' · reverse charge' : ''}
               </div>
               <Row k="Taxable value" v={rs(inv.totals.taxablePaise)} />
               {inv.supplyType === 'intra' ? <><Row k="CGST" v={rs(inv.totals.cgstPaise)} /><Row k="SGST" v={rs(inv.totals.sgstPaise)} /></> : <Row k="IGST" v={rs(inv.totals.igstPaise)} />}
@@ -231,7 +268,7 @@ function InvoiceEditor({ open, draft, lookups, onClose, onSaved }) {
 
       <div className="flex justify-end gap-2 mt-5">
         <Btn variant="ghost" onClick={onClose}>Close</Btn>
-        <Btn onClick={save} disabled={saving || !f.party}>{saving ? 'Saving…' : issued ? 'Save changes' : 'Save draft'}</Btn>
+        <Btn onClick={save} disabled={saving || !f.party}>{saving ? 'Saving…' : numbered ? 'Save changes' : 'Save draft'}</Btn>
       </div>
     </Modal>
   );
@@ -239,10 +276,11 @@ function InvoiceEditor({ open, draft, lookups, onClose, onSaved }) {
 const Row = ({ k, v }) => <div className="flex justify-between"><span style={{ color: 'var(--text3)' }}>{k}</span><span className="font-mono">{v}</span></div>;
 
 // ── Invoice view: preview, issue, print, payment, cancel ─────────
-function InvoiceView({ id, onClose, onChanged, onEdit }) {
+function InvoiceView({ id, onClose, onChanged, onEdit, onOpen }) {
   const [data, setData] = useState(null);
   const [busy, setBusy] = useState(false);
-  const [mode, setMode] = useState(null); // 'pay' | 'cancel' | 'delete'
+  const [mode, setMode] = useState(null); // 'pay' | 'cancel' | 'delete' | 'convert'
+  const [convertOn, setConvertOn] = useState(today());
   const [pay, setPay] = useState({ amount: '', receivedOn: today(), mode: 'bank_transfer', reference: '' });
   const [reason, setReason] = useState('');
   // Permanently deleting a cancelled tax invoice: the server's preview, then
@@ -250,7 +288,7 @@ function InvoiceView({ id, onClose, onChanged, onEdit }) {
   const [delPreview, setDelPreview] = useState(null);
   const [delWord, setDelWord] = useState('');
   const load = () => invoicingApi.invoice(id).then(({ data: d }) => setData(d)).catch((err) => toast.error(errMsg(err, 'Could not load the invoice.')));
-  useEffect(() => { if (id) { setData(null); setMode(null); setDelPreview(null); setDelWord(''); load(); } }, [id]);
+  useEffect(() => { if (id) { setData(null); setMode(null); setDelPreview(null); setDelWord(''); setConvertOn(today()); load(); } }, [id]);
   const openDelete = () => {
     setMode('delete'); setDelPreview(null); setDelWord('');
     invoicingApi.previewDeleteCancelled(id).then(({ data: d }) => setDelPreview(d)).catch((err) => toast.error(errMsg(err, 'Could not check.')));
@@ -270,6 +308,22 @@ function InvoiceView({ id, onClose, onChanged, onEdit }) {
   if (!id) return null;
   const inv = data?.invoice;
   const html = data ? gstInvoiceHtml(data) : '';
+  const isPf = inv?.docType === 'proforma';
+  // Proforma → a new tax invoice. Opens the new invoice when done.
+  const convert = async () => {
+    setBusy(true);
+    try {
+      const { data: d } = await invoicingApi.convertProforma(inv._id, { rev: inv.rev, date: convertOn });
+      toast.success(d.message);
+      onChanged();
+      onOpen(d.invoice._id);
+    } catch (err) {
+      const d = err?.response?.data;
+      toast.error(d?.message || 'Nothing was converted.');
+      if (d?.problems) setData((x) => ({ ...x, problems: d.problems }));
+      if (d?.reason === 'already_converted' || d?.reason === 'stale') load();
+    } finally { setBusy(false); }
+  };
 
   const act = async (fn, okText) => {
     setBusy(true);
@@ -295,7 +349,7 @@ function InvoiceView({ id, onClose, onChanged, onEdit }) {
         <>
           <div className="flex flex-wrap gap-2 mb-3">
             {inv.status === 'draft' && <>
-              <Btn size="sm" onClick={() => act(() => invoicingApi.issue(inv._id, inv.rev), 'Issued.')} disabled={busy || data.problems?.length > 0}><Send size={13} /> Issue</Btn>
+              <Btn size="sm" onClick={() => act(() => invoicingApi.issue(inv._id, inv.rev), 'Issued.')} disabled={busy || data.problems?.length > 0}><Send size={13} /> {isPf ? 'Issue proforma' : 'Issue'}</Btn>
               <Btn size="sm" variant="ghost" onClick={() => onEdit(inv)}><Pencil size={13} /> Edit</Btn>
               <Btn size="sm" variant="danger" disabled={busy} onClick={async () => {
                 if (!window.confirm('Delete this draft? It has no number, so nothing else changes.')) return;
@@ -304,6 +358,10 @@ function InvoiceView({ id, onClose, onChanged, onEdit }) {
             </>}
             <Btn size="sm" variant="ghost" onClick={() => printHtml(html)}><Printer size={13} /> Print / Save as PDF</Btn>
             {inv.status === 'issued' && <Btn size="sm" variant="ghost" onClick={() => onEdit(inv)}><Pencil size={13} /> Edit</Btn>}
+            {isPf && inv.status === 'sent' && <Btn size="sm" variant="ghost" onClick={() => onEdit(inv)}><Pencil size={13} /> Edit</Btn>}
+            {isPf && ['draft', 'sent'].includes(inv.status) && <Btn size="sm" variant="blue" disabled={busy} onClick={() => { setConvertOn(today()); setMode('convert'); }}><FileCheck2 size={13} /> Convert to tax invoice</Btn>}
+            {isPf && inv.status === 'converted' && <Btn size="sm" variant="blue" disabled title={`Converted to ${inv.convertedToNumber}`}><FileCheck2 size={13} /> Converted to {inv.convertedToNumber}</Btn>}
+            {isPf && inv.status === 'sent' && <Btn size="sm" variant="danger" onClick={() => setMode('cancel')}><Ban size={13} /> Cancel proforma</Btn>}
             {inv.status === 'issued' && inv.balancePaise > 0 && <Btn size="sm" variant="blue" onClick={() => setMode('pay')}><IndianRupee size={13} /> Record money received</Btn>}
             {inv.status === 'issued' && !(inv.receivedPaise > 0) && <Btn size="sm" variant="danger" onClick={() => setMode('cancel')}><Ban size={13} /> Cancel invoice</Btn>}
             {inv.status === 'cancelled' && inv.docType === 'tax_invoice' && !(inv.receivedPaise > 0) && <Btn size="sm" variant="danger" onClick={openDelete}><Trash2 size={13} /> Delete permanently</Btn>}
@@ -318,6 +376,31 @@ function InvoiceView({ id, onClose, onChanged, onEdit }) {
               <Btn size="sm" disabled={busy} onClick={() => act(() => invoicingApi.updateInvoice(inv._id, { rev: inv.rev, isMonthly: true, monthlyStoppedAt: null }), 'Monthly billing resumed.')}><RefreshCw size={13} /> Resume monthly</Btn>
             )}
           </div>
+          {isPf && inv.status === 'converted' && (
+            <div className="text-xs mb-3" style={{ color: 'var(--accent)' }}>
+              Converted on {showDay(inv.convertedAt)} to <button type="button" className="underline font-mono" onClick={() => onOpen(String(inv.convertedToInvoiceId))}>{inv.convertedToNumber}</button>. The proforma is kept for reference and can no longer be edited or cancelled.
+            </div>
+          )}
+          {!isPf && inv.proformaRef && (
+            <div className="text-xs mb-3" style={{ color: 'var(--text2)' }}>
+              From proforma <button type="button" className="underline font-mono" onClick={() => onOpen(String(inv.proformaRef))}>{inv.proformaNumber || 'draft'}</button>.
+            </div>
+          )}
+          {mode === 'convert' && (
+            <div className="card-sm mb-3 space-y-2" style={{ borderColor: 'rgba(22,119,232,.45)' }}>
+              <div className="text-sm font-semibold">Convert {inv.number || 'this proforma'} to a tax invoice?</div>
+              <div className="text-xs" style={{ color: 'var(--text2)' }}>
+                A <strong>new</strong> tax invoice is created with the <strong>next tax-invoice number</strong>, the same party, lines and amounts (GST worked out again), dated as below.
+                {' '}If every line is exempt, it becomes a bill of supply (BS/ series) instead.
+                {' '}This proforma is kept, marked converted and linked to the new invoice. It cannot be undone, and the new invoice counts in GST returns and money owed.
+              </div>
+              <div className="flex flex-wrap gap-2 items-end">
+                <Input label="Tax invoice date" type="date" max={today()} value={convertOn} onChange={(e) => setConvertOn(e.target.value)} />
+                <Btn size="sm" onClick={convert} disabled={busy || !convertOn}>{busy ? 'Converting…' : 'Convert'}</Btn>
+                <Btn size="sm" variant="ghost" onClick={() => setMode(null)}>Not now</Btn>
+              </div>
+            </div>
+          )}
           {inv.status === 'issued' && inv.isMonthly && (
             <div className="text-xs mb-3" style={{ color: 'var(--accent)' }}>Repeats monthly: "Generate this month's bills" copies this invoice into a draft for each new month.</div>
           )}
@@ -349,7 +432,9 @@ function InvoiceView({ id, onClose, onChanged, onEdit }) {
           )}
           {inv.status === 'draft' && (data.problems?.length
             ? <div className="card-sm mb-3"><div className="text-xs font-semibold">Fix these before issuing:</div><Problems list={data.problems} /></div>
-            : <div className="text-xs mb-3" style={{ color: 'var(--text3)' }}>Issuing gives it the next number and freezes it. After that it can only be cancelled.</div>)}
+            : <div className="text-xs mb-3" style={{ color: 'var(--text3)' }}>{isPf
+              ? 'Issuing gives it the next proforma number (PI/…) and marks it sent. It is not a tax invoice: nothing is reported for GST and nothing is owed until it is converted.'
+              : 'Issuing gives it the next number and freezes it. After that it can only be cancelled.'}</div>)}
 
           {mode === 'pay' && (
             <div className="card-sm mb-3 grid gap-2 md:grid-cols-5 items-end">
@@ -362,7 +447,9 @@ function InvoiceView({ id, onClose, onChanged, onEdit }) {
           )}
           {mode === 'cancel' && (
             <div className="card-sm mb-3 space-y-2">
-              <div className="text-xs">Cancelling keeps the number {inv.number} as used and marks it cancelled. It is reported as cancelled in GSTR-1.</div>
+              <div className="text-xs">{isPf
+                ? `Cancelling keeps the proforma number ${inv.number} as used and marks it cancelled. A proforma is not a tax invoice, so nothing is reported for GST.`
+                : `Cancelling keeps the number ${inv.number} as used and marks it cancelled. It is reported as cancelled in GSTR-1.`}</div>
               <Input label="Reason" value={reason} onChange={(e) => setReason(e.target.value)} />
               <div className="flex gap-2"><Btn size="sm" variant="danger" onClick={() => act(() => invoicingApi.cancel(inv._id, reason), 'Cancelled.')} disabled={busy || reason.trim().length < 5}>Confirm cancel</Btn><Btn size="sm" variant="ghost" onClick={() => setMode(null)}>Keep it</Btn></div>
             </div>
@@ -381,11 +468,11 @@ function InvoiceView({ id, onClose, onChanged, onEdit }) {
 
 // ── Invoices tab ────────────────────────────────────────────────
 function InvoicesTab({ lookups, reloadLookups }) {
-  const [filter, setFilter] = useState({ status: '', payment: '' });
+  const [filter, setFilter] = useState({ status: '', payment: '', docType: '' });
   const [list, setList] = useState(null);
-  const [editing, setEditing] = useState(null); // {} new | draft
+  const [editing, setEditing] = useState(null); // {} new | { docType } new with a type | draft
   const [viewing, setViewing] = useState(null);
-  const load = () => invoicingApi.invoices({ status: filter.status || undefined, payment: filter.payment || undefined }).then(({ data }) => setList(data.invoices)).catch(() => setList([]));
+  const load = () => invoicingApi.invoices({ status: filter.status || undefined, payment: filter.payment || undefined, docType: filter.docType || undefined }).then(({ data }) => setList(data.invoices)).catch(() => setList([]));
   useEffect(() => { load(); }, [filter]);
 
   // Monthly auto-bill: the month to generate drafts for (default: this month, IST).
@@ -415,6 +502,7 @@ function InvoicesTab({ lookups, reloadLookups }) {
     <div>
       <div className="flex flex-wrap gap-2 items-end mb-3">
         <Btn onClick={() => setEditing({})} disabled={!lookups.parties.length}><Plus size={14} /> New invoice</Btn>
+        <Btn variant="ghost" onClick={() => setEditing({ docType: 'proforma' })} disabled={!lookups.parties.length}><Plus size={14} /> New proforma</Btn>
         <div className="flex gap-1 items-end">
           <Btn variant="blue" onClick={generate} disabled={generating}><RefreshCw size={14} /> {generating ? 'Generating…' : "Generate this month's bills"}</Btn>
           <Select value={genKey} onChange={(e) => setGenKey(e.target.value)} aria-label="Month to bill">
@@ -422,12 +510,18 @@ function InvoicesTab({ lookups, reloadLookups }) {
           </Select>
         </div>
         <Select value={filter.status} onChange={(e) => setFilter({ ...filter, status: e.target.value })} aria-label="Status">
-          <option value="">All</option><option value="draft">Drafts</option><option value="issued">Issued</option><option value="cancelled">Cancelled</option>
+          <option value="">All</option><option value="draft">Drafts</option><option value="issued">Issued</option><option value="sent">Sent (proforma)</option><option value="converted">Converted (proforma)</option><option value="cancelled">Cancelled</option>
         </Select>
         <Select value={filter.payment} onChange={(e) => setFilter({ ...filter, payment: e.target.value })} aria-label="Payment">
           <option value="">Any payment</option><option value="unpaid">Unpaid</option><option value="partial">Partly paid</option><option value="paid">Paid</option>
         </Select>
         <Btn size="sm" variant="ghost" onClick={load} aria-label="Refresh"><RefreshCw size={13} /></Btn>
+      </div>
+      <div role="group" aria-label="Document type" className="flex flex-wrap gap-1 mb-3">
+        {[['', 'All'], ['tax_invoice', 'Tax invoices'], ['bill_of_supply', 'Bills of supply'], ['proforma', 'Proformas']].map(([k, label]) => (
+          <button key={k || 'all'} type="button" aria-pressed={filter.docType === k} onClick={() => setFilter({ ...filter, docType: k })}
+            className={`px-3 py-1 rounded-lg text-xs font-semibold ${filter.docType === k ? 'bg-[var(--surface2)] text-[var(--text)]' : 'text-[var(--text3)] hover:text-[var(--text2)]'}`}>{label}</button>
+        ))}
       </div>
       {!lookups.parties.length && <div className="text-xs mb-3" style={{ color: 'var(--text3)' }}>Add a party and a service first (Parties and Services tabs).</div>}
       {!list && <Spinner />}
@@ -441,7 +535,12 @@ function InvoicesTab({ lookups, reloadLookups }) {
                 const [c, l] = i.status === 'issued' ? PAY_BADGE[i.paymentState] : STATUS_BADGE[i.status];
                 return (
                   <tr key={i._id} onClick={() => setViewing(i._id)} className="cursor-pointer hover:bg-[var(--surface2)]" style={{ borderTop: '1px solid var(--border)' }}>
-                    <td className="p-3 font-mono">{i.number || '—'}{i.docType === 'bill_of_supply' && <span className="text-xs ml-1" style={{ color: 'var(--text3)' }}>BoS</span>}</td>
+                    <td className="p-3 font-mono">
+                      {i.number || '—'}{i.docType === 'bill_of_supply' && <span className="text-xs ml-1" style={{ color: 'var(--text3)' }}>BoS</span>}
+                      {i.docType === 'proforma' && <span className="ml-1.5"><Badge color="amber">PROFORMA</Badge></span>}
+                      {i.status === 'converted' && i.convertedToNumber && <div className="text-xs" style={{ color: 'var(--text3)' }}>→ {i.convertedToNumber}</div>}
+                      {i.proformaNumber && <div className="text-xs" style={{ color: 'var(--text3)' }}>from {i.proformaNumber}</div>}
+                    </td>
                     <td className="p-3">{showDay(i.date)}</td>
                     <td className="p-3">{i.partyName}{i.serviceLocation?.siteName && <div className="text-xs" style={{ color: 'var(--text3)' }}>{i.serviceLocation.siteName}</div>}</td>
                     <td className="p-3 text-right font-mono">{rs(i.totals?.grandTotalPaise || 0)}</td>
@@ -460,10 +559,10 @@ function InvoicesTab({ lookups, reloadLookups }) {
           </table>
         </div>
       )}
-      <InvoiceEditor open={!!editing} draft={editing?._id ? editing : null} lookups={lookups} onClose={() => setEditing(null)}
+      <InvoiceEditor open={!!editing} draft={editing?._id ? editing : null} preset={editing?._id ? null : editing} lookups={lookups} onClose={() => setEditing(null)}
         onSaved={(id) => { setEditing(null); load(); reloadLookups(); setViewing(id); }} />
       <InvoiceView id={viewing} onClose={() => setViewing(null)} onChanged={() => { load(); reloadLookups(); }}
-        onEdit={(draft) => { setViewing(null); setEditing(draft); }} />
+        onEdit={(draft) => { setViewing(null); setEditing(draft); }} onOpen={(id) => setViewing(id)} />
     </div>
   );
 }
@@ -619,6 +718,11 @@ function SettingsTab() {
   useEffect(() => { load(); }, []);
   if (!f) return <Spinner />;
   const save = () => invoicingApi.saveSettings(f).then(() => toast.success('Saved.')).catch((err) => toast.error(errMsg(err, 'Could not save.')));
+  const setProformaStart = (s) => {
+    const next = Number(starts[s.key]);
+    if (!window.confirm(`The next proforma will be numbered ${s.nextNumber.replace(/\d+$/, String(next))}. Proforma numbers can be changed again later. Continue?`)) return;
+    invoicingApi.setSeriesStart({ docType: 'proforma', fy: s.fy, next }).then(() => { toast.success('Set.'); setStarts({ ...starts, [s.key]: '' }); load(); }).catch((err) => toast.error(errMsg(err, 'Could not set it.')));
+  };
   const setStart = (s) => {
     const next = Number(starts[s.key]);
     if (!window.confirm(`The next ${s.docType === 'bill_of_supply' ? 'bill of supply' : 'tax invoice'} will be numbered ${s.nextNumber.replace(/\d+$/, String(next))}. This cannot be changed once a number is used. Continue?`)) return;
@@ -641,10 +745,17 @@ function SettingsTab() {
           <label className="block text-xs font-semibold mb-1 tracking-wide uppercase" style={{ color: 'var(--text2)' }}>Default terms and conditions</label>
           <textarea className="inp" rows={7} value={f.terms} onChange={(e) => setF({ ...f, terms: e.target.value })} />
           <div className="flex flex-wrap items-center gap-2 mt-1 text-xs" style={{ color: 'var(--text3)' }}>
-            <span>Printed on every tax invoice and bill of supply, unless an invoice has its own terms. Left blank, the standard terms are printed.</span>
+            <span>Printed on every tax invoice and bill of supply, unless an invoice has its own terms. Left blank, the standard terms are printed. Proformas print their own terms (below).</span>
             {f.terms !== data.defaultTerms && <button type="button" className="underline" style={{ color: 'var(--blue)' }} onClick={() => setF({ ...f, terms: data.defaultTerms })}>Use the standard terms</button>}
           </div>
         </div>
+        {data.proformaTerms && (
+          <details className="text-xs" style={{ color: 'var(--text2)' }}>
+            <summary className="cursor-pointer font-semibold">Terms printed on proforma invoices</summary>
+            <div className="mt-1 whitespace-pre-line card-sm">{data.proformaTerms}</div>
+            <div className="mt-1" style={{ color: 'var(--text3)' }}>Printed on every proforma, unless the proforma has its own terms.</div>
+          </details>
+        )}
         <Btn onClick={save}>Save</Btn>
       </div>
       <div className="card space-y-3">
@@ -662,6 +773,19 @@ function SettingsTab() {
               )}
           </div>
         ))}
+        {data.proformaSeries && (
+          <div className="card-sm space-y-2">
+            <div className="font-semibold text-sm">Proforma numbers ({data.proformaSeries.fy})</div>
+            <div className="text-sm">Next proforma number <strong className="font-mono">{data.proformaSeries.nextNumber}</strong></div>
+            <div className="text-xs" style={{ color: 'var(--text3)' }}>
+              A separate series — not tax invoices. It can be changed at any time{data.proformaSeries.lastUsed ? `, to any number above ${data.proformaSeries.lastUsed} (the last one used)` : ''}.
+            </div>
+            <div className="flex gap-2 items-end">
+              <Input label="Start from" inputMode="numeric" value={starts[data.proformaSeries.key] || ''} onChange={(e) => setStarts({ ...starts, [data.proformaSeries.key]: e.target.value })} />
+              <Btn size="sm" onClick={() => setProformaStart(data.proformaSeries)} disabled={!/^\d+$/.test(starts[data.proformaSeries.key] || '') || Number(starts[data.proformaSeries.key]) < 1}>Set</Btn>
+            </div>
+          </div>
+        )}
       </div>
       <RestartSeries onDone={load} />
     </div>
