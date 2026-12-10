@@ -861,7 +861,7 @@ export default function InvoicingPage() {
   const [lookups, reload] = useLookups();
   return (
     <div className="page-enter">
-      <PageHeader title="GST Invoicing" subtitle="Tax invoices and bills of supply with SAC/HSN and GST — amounts in ₹, dates in India time" />
+      <PageHeader title="GST Invoicing" subtitle="Tax invoices, bills of supply and proforma invoices with SAC/HSN and GST — amounts in ₹, dates in India time" />
       <Tabs tabs={[{ key: 'invoices', label: 'Invoices' }, { key: 'parties', label: 'Parties' }, { key: 'items', label: 'Services' }, { key: 'settings', label: 'Settings' }]} active={tab} onChange={setTab} />
       {tab === 'invoices' && <InvoicesTab lookups={lookups} reloadLookups={reload} />}
       {tab === 'parties' && <PartiesTab lookups={lookups} reload={reload} />}
