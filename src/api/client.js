@@ -545,6 +545,7 @@ export const waChatsApi = {
   sendImage: (ref, body)   => api.post(`/whatsapp-chats/${encodeURIComponent(ref)}/messages/image`, body),
   takeover : (ref)         => api.post(`/whatsapp-chats/${encodeURIComponent(ref)}/takeover`),
   handback : (ref)         => api.post(`/whatsapp-chats/${encodeURIComponent(ref)}/handback`),
+  humanMode: ()            => api.get('/whatsapp-chats/human-mode'), // owner: chats the bot is paused on
   media    : (ref, id)     => api.get(`/whatsapp-chats/${encodeURIComponent(ref)}/media/${id}`, { responseType: 'blob' }),
   // Ambulance photo gallery (photos are never public: fetched with the session)
   gallery           : ()            => api.get('/whatsapp-chats/gallery'),
